@@ -9,7 +9,6 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@100..900&family=Noto+Serif+KR:wght@200..900&family=Nanum+Gothic:wght@400;700;800&family=Nanum+Myeongjo:wght@400;700;800&family=IBM+Plex+Sans+KR:wght@300;400;500;600;700&family=Gowun+Dodum&family=Gowun+Batang:wght@400;700&family=Black+Han+Sans&family=Do+Hyeon&family=Jua&family=Gaegu:wght@300;400;700&family=Nanum+Pen+Script&display=swap">
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" defer></script>
 <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js" defer></script>
-<script src="https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js" defer></script>
 <style>
 :root{--bg:#f5f4f7;--card:#fff;--ink:#1d1b22;--mute:#6f6a7a;--line:#e5e1eb;--acc:#d6246e;--acc2:#7a3cf0;--ok:#16a36a}
 *{box-sizing:border-box}
@@ -331,24 +330,38 @@ function loadImg(blob) {
     i.src = url;
   });
 }
+// HEIC 변환기(heic-to, 최신 아이폰 사진 지원)는 3MB라서 HEIC 사진이 들어올 때만 불러와요
+let heicLib = null;
+function loadHeicLib() {
+  if (!heicLib) heicLib = new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/heic-to@1.6.5/dist/iife/heic-to.js';
+    s.onload = () => (typeof window.HeicTo === 'function' ? res(window.HeicTo) : rej(new Error('HEIC 변환 도구 오류')));
+    s.onerror = () => { heicLib = null; rej(new Error('HEIC 변환 도구를 불러오지 못했어요(인터넷 연결 확인)')); };
+    document.head.appendChild(s);
+  });
+  return heicLib;
+}
+async function looksHeic(file) {
+  if (/\.hei[cf]$/i.test(file.name) || /hei[cf]/i.test(file.type)) return true;
+  const h = new Uint8Array(await file.slice(4, 12).arrayBuffer());
+  return String.fromCharCode(...h).startsWith('ftyp') && /^(hei|hev|mif|msf)/.test(String.fromCharCode(...h.slice(4)));
+}
 async function fileToCanvas(file, maxSide = PHOTO_MAX) {
-  const isHeic = /\.hei[cf]$/i.test(file.name) || /hei[cf]/i.test(file.type);
-  let img;
-  try { img = await loadImg(file); }
+  let img, iw, ih, bitmap = null;
+  try { img = await loadImg(file); iw = img.naturalWidth; ih = img.naturalHeight; }
   catch (e) {
-    if (!isHeic) throw e;
-    if (!window.heic2any) throw new Error('HEIC 변환 도구를 불러오지 못했어요');
-    let out = await heic2any({ blob: file, toType: 'image/jpeg', quality: 0.92 });
-    if (Array.isArray(out)) out = out[0];
-    img = await loadImg(out);
+    if (!(await looksHeic(file))) throw e;
+    const HeicTo = await loadHeicLib();
+    bitmap = await HeicTo({ blob: file, type: 'bitmap' });
+    img = bitmap; iw = bitmap.width; ih = bitmap.height;
   }
-  const iw = img.naturalWidth, ih = img.naturalHeight;
   const s = Math.min(1, maxSide / Math.max(iw, ih));
   const c = document.createElement('canvas');
   c.width = Math.round(iw * s); c.height = Math.round(ih * s);
   const x = c.getContext('2d'); x.imageSmoothingQuality = 'high';
   x.drawImage(img, 0, 0, c.width, c.height);
-  img.src = ''; // 원본(아이폰 사진 약 48MB) 메모리 해제
+  if (bitmap) bitmap.close(); else img.src = ''; // 원본(아이폰 사진 약 48~100MB) 메모리 해제
   return c;
 }
 function coverMetrics(img, zoom) {
@@ -787,9 +800,9 @@ async function loadFilesInto(files, start, overwriteFirst) {
   const targets = [];
   if (overwriteFirst) targets.push(start);
   for (let k = 0; k < st.count && targets.length < files.length; k++) { const i = (start + k) % st.count; if (!st.posts[i].img && !targets.includes(i)) targets.push(i); }
-  const skipped = files.length - targets.length;
+  const skipped = files.length - targets.length, failed = [];
   for (let j = 0; j < targets.length; j++) {
-    setStatus('#slotStatus', `사진 불러오는 중… (${j + 1}/${targets.length})${/\.hei[cf]$/i.test(files[j].name) ? ' — HEIC 변환은 몇 초 걸려요' : ''}`);
+    setStatus('#slotStatus', `사진 불러오는 중… (${j + 1}/${targets.length})${/\.hei[cf]$/i.test(files[j].name) ? ' — 아이폰 HEIC 사진은 변환하느라 한 장에 10~20초 걸려요' : ''}`);
     try {
       const c = await fileToCanvas(files[j]);
       const p = st.posts[targets[j]];
@@ -797,9 +810,12 @@ async function loadFilesInto(files, start, overwriteFirst) {
       Object.assign(p, { img: c, imgId: ++imgSeq, name: files[j].name, zoom: 1, ox: 0, oy: 0, thumb: makeThumb(c) });
       if (st.step === 3) renderSlots();
       if (st.step === 4) { drawThumb(targets[j]); if (targets[j] === st.cur) drawEditor(); }
-    } catch (err) { console.error(err); toast(`${files[j].name}: 불러오기 실패`); }
+    } catch (err) { console.error(err); failed.push(`${files[j].name} (${err && err.message ? err.message : err})`); }
   }
-  setStatus('#slotStatus', skipped > 0 ? `빈 칸이 부족해서 ${skipped}장은 넣지 못했어요.` : '');
+  const msg = [];
+  if (failed.length) msg.push(`⚠️ 불러오지 못한 사진 ${failed.length}장: ${failed.join(', ')}`);
+  if (skipped > 0) msg.push(`빈 칸이 부족해서 ${skipped}장은 넣지 못했어요.`);
+  setStatus('#slotStatus', msg.join(' · '));
 }
 
 /* ---------- step 4: editor ---------- */
