@@ -92,6 +92,20 @@ hr{border:0;border-top:1px solid var(--line);margin:16px 0}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#1d1b22;color:#fff;padding:10px 16px;border-radius:10px;font-size:14px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:50;max-width:90vw}
 .toast.show{opacity:1}
 .navBottom{display:flex;justify-content:space-between;margin-top:22px}
+.share .pc-only,.noshare .mobile-only{display:none}
+@media(max-width:600px){
+  header{padding:8px 12px;gap:8px}
+  header h1{font-size:15px}
+  nav.steps{flex-wrap:nowrap;overflow-x:auto;width:100%;scrollbar-width:none}
+  nav.steps button{flex:0 0 auto;padding:6px 11px;font-size:13px}
+  main{padding:16px 12px 60px}
+  h2{font-size:19px}
+  .countGrid{grid-template-columns:repeat(5,1fr)}
+  .slots{grid-template-columns:repeat(3,1fr);gap:8px}
+  .final{grid-template-columns:repeat(2,1fr);gap:10px}
+  .panel select,.panel input[type=text],.panel input[type=number],.panel textarea{font-size:16px}
+  .btn{padding:10px 14px}
+}
 </style>
 </head>
 <body>
@@ -220,9 +234,11 @@ hr{border:0;border-top:1px solid var(--line);margin:16px 0}
   <p class="lead">하나씩 받거나 한 번에 받을 수 있어요. 파일은 1080 × 1350px로 저장됩니다.</p>
   <div class="row" style="margin-bottom:16px">
     <label class="hint">파일 형식&nbsp;<select id="fmt" style="font:inherit;padding:6px;border-radius:8px;border:1px solid var(--line)"><option value="jpg">JPG (용량 작음)</option><option value="png">PNG (무손실)</option></select></label>
-    <button class="btn primary" id="dlZip">⬇ 전체 한 번에 (ZIP)</button>
-    <button class="btn" id="dlAll">⬇ 전체 개별 파일로</button>
+    <button class="btn primary mobile-only" id="dlShare">📲 사진 앱에 저장할 이미지 준비하기</button>
+    <button class="btn primary pc-only" id="dlZip">⬇ 전체 한 번에 (ZIP)</button>
+    <button class="btn pc-only" id="dlAll">⬇ 전체 개별 파일로</button>
   </div>
+  <p class="hint mobile-only" style="margin:-6px 0 14px">버튼을 누르면 공유 창이 열려요. 공유 창에서 <b>‘이미지 N개 저장’</b>(안드로이드는 ‘갤러리/포토’)을 누르면 사진 앱에 바로 저장돼요.</p>
   <div class="status" id="dlStatus"></div>
   <div class="final" id="finalGrid"></div>
   <div class="navBottom"><button class="btn" data-go="4">← 이전</button><span></span></div>
@@ -254,6 +270,13 @@ const DEFAULT_STYLE = {
   dim: 0,
 };
 const LS_KEY = 'insta45.style.v1';
+// 스마트폰 여부: 휴대폰은 메모리가 적어 사진을 조금 작게 불러오고, 저장은 공유 창(사진 앱)으로
+const IS_MOBILE = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const CAN_SHARE_FILES = (() => { try { return !!navigator.canShare && navigator.canShare({ files: [new File(['x'], 't.jpg', { type: 'image/jpeg' })] }); } catch (e) { return false; } })();
+const USE_SHARE = IS_MOBILE && CAN_SHARE_FILES;
+const PHOTO_MAX = IS_MOBILE ? 1800 : 2400; // 결과물(1080×1350) 품질에는 충분
+document.documentElement.classList.add(USE_SHARE ? 'share' : 'noshare');
+let imgSeq = 0;
 const clone = o => JSON.parse(JSON.stringify(o));
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const median = a => { const s = [...a].sort((x, y) => x - y); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
@@ -307,7 +330,7 @@ function loadImg(blob) {
     i.src = url;
   });
 }
-async function fileToCanvas(file, maxSide = 2400) {
+async function fileToCanvas(file, maxSide = PHOTO_MAX) {
   const isHeic = /\.hei[cf]$/i.test(file.name) || /hei[cf]/i.test(file.type);
   let img;
   try { img = await loadImg(file); }
@@ -324,6 +347,7 @@ async function fileToCanvas(file, maxSide = 2400) {
   c.width = Math.round(iw * s); c.height = Math.round(ih * s);
   const x = c.getContext('2d'); x.imageSmoothingQuality = 'high';
   x.drawImage(img, 0, 0, c.width, c.height);
+  img.src = ''; // 원본(아이폰 사진 약 48MB) 메모리 해제
   return c;
 }
 function coverMetrics(img, zoom) {
@@ -478,9 +502,10 @@ sDrop.ondrop = e => { e.preventDefault(); sDrop.classList.remove('over'); const 
 async function loadSample(f) {
   setStatus('#sampleStatus', '샘플 사진 불러오는 중…');
   try {
-    const src = await fileToCanvas(f, 2400);
+    const src = await fileToCanvas(f);
     const c = document.createElement('canvas'); c.width = W; c.height = H;
     const x = c.getContext('2d'); drawCover(x, src);
+    src.width = src.height = 0;
     st.sample = c; st.sampleData = x.getImageData(0, 0, W, H);
     sDrop.firstChild.textContent = '📷 샘플 사진 바꾸기 (클릭 또는 끌어다 놓기)';
     setView('original');
@@ -767,7 +792,8 @@ async function loadFilesInto(files, start, overwriteFirst) {
     try {
       const c = await fileToCanvas(files[j]);
       const p = st.posts[targets[j]];
-      Object.assign(p, { img: c, name: files[j].name, zoom: 1, ox: 0, oy: 0, thumb: makeThumb(c) });
+      if (p.img) p.img.width = p.img.height = 0; // 바꾼 사진의 메모리 해제
+      Object.assign(p, { img: c, imgId: ++imgSeq, name: files[j].name, zoom: 1, ox: 0, oy: 0, thumb: makeThumb(c) });
       if (st.step === 3) renderSlots();
       if (st.step === 4) { drawThumb(targets[j]); if (targets[j] === st.cur) drawEditor(); }
     } catch (err) { console.error(err); toast(`${files[j].name}: 불러오기 실패`); }
@@ -831,22 +857,59 @@ $('#edDownload').onclick = () => downloadOne(st.cur);
 
 /* ---------- step 5: download ---------- */
 const fileName = i => `instagram_${String(i + 1).padStart(2, '0')}.${$('#fmt').value}`;
+const exportKey = i => { const p = st.posts[i]; return JSON.stringify([p.imgId, p.title, p.body, p.zoom, p.ox, p.oy, st.style, $('#fmt').value]); };
+const cachedBlob = i => { const p = st.posts[i]; return p._blob && p._key === exportKey(i) ? p._blob : null; };
 async function exportBlob(i) {
-  const p = st.posts[i];
+  const hit = cachedBlob(i); if (hit) return hit;
+  const p = st.posts[i], key = exportKey(i);
   await loadFontsFor(p); await document.fonts.ready;
   const c = document.createElement('canvas'); c.width = W; c.height = H;
   renderPost(c.getContext('2d'), p, st.style);
   const png = $('#fmt').value === 'png';
-  return new Promise(r => c.toBlob(r, png ? 'image/png' : 'image/jpeg', 0.95));
+  const blob = await new Promise(r => c.toBlob(r, png ? 'image/png' : 'image/jpeg', 0.95));
+  c.width = c.height = 0; // 메모리 즉시 반환 (아이폰)
+  p._blob = blob; p._key = key;
+  return blob;
 }
 function saveBlob(blob, name) {
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
+/* 스마트폰: 공유 창으로 ‘사진 앱에 저장’ */
+const toFile = (blob, i) => new File([blob], fileName(i), { type: blob.type });
+async function shareFiles(files) {
+  try { await navigator.share({ files }); return 'ok'; }
+  catch (e) { return e.name === 'AbortError' ? 'cancel' : 'retry'; }
+}
 async function downloadOne(i) {
   if (!st.posts[i]?.img) { toast('사진이 없는 게시물이에요'); return; }
-  saveBlob(await exportBlob(i), fileName(i));
+  if (!USE_SHARE) { saveBlob(await exportBlob(i), fileName(i)); return; }
+  const ready = cachedBlob(i);
+  if (ready) { if (await shareFiles([toFile(ready, i)]) === 'retry') saveBlob(ready, fileName(i)); return; }
+  const blob = await exportBlob(i);
+  // 이미지 만드는 동안 시간이 지나면 브라우저가 공유 창을 막을 수 있어서, 막히면 한 번 더 누르도록 안내
+  if (await shareFiles([toFile(blob, i)]) === 'retry') toast('준비됐어요! 버튼을 한 번 더 누르면 저장 창이 열려요');
 }
+let preparing = false;
+async function prepareAll() {
+  const idx = readyIdx(); if (preparing || !idx.length) return;
+  preparing = true; const btn = $('#dlShare'); btn.disabled = true;
+  try {
+    for (let k = 0; k < idx.length; k++) { btn.textContent = `준비 중… ${k + 1}/${idx.length}`; await exportBlob(idx[k]); }
+  } finally { preparing = false; btn.disabled = false; updateShareBtn(); }
+}
+function updateShareBtn() {
+  const idx = readyIdx(), ok = idx.length && idx.every(i => cachedBlob(i));
+  $('#dlShare').textContent = ok ? `📲 ${idx.length}장 모두 사진 앱에 저장` : '📲 사진 앱에 저장할 이미지 준비하기';
+}
+$('#dlShare').onclick = async () => {
+  const idx = readyIdx(); if (!idx.length) { toast('사진이 들어간 게시물이 없어요'); return; }
+  if (!idx.every(i => cachedBlob(i))) { await prepareAll(); toast('준비 완료! 버튼을 한 번 더 누르세요'); return; }
+  const r = await shareFiles(idx.map(i => toFile(cachedBlob(i), i)));
+  if (r === 'ok') setStatus('#dlStatus', `✅ ${idx.length}장을 보냈어요. 공유 창에서 ‘이미지 저장’을 눌렀다면 사진 앱에 들어가 있어요.`);
+  else if (r === 'retry') toast('저장 창을 열지 못했어요. 한 번 더 눌러 주세요');
+};
+$('#fmt').onchange = () => { if (USE_SHARE) { updateShareBtn(); prepareAll(); } };
 function readyIdx() { return st.posts.map((p, i) => (p.img ? i : -1)).filter(i => i >= 0); }
 function renderFinal() {
   const g = $('#finalGrid'); g.innerHTML = '';
@@ -860,7 +923,8 @@ function renderFinal() {
     g.appendChild(d);
   });
   const n = readyIdx().length, missing = st.count - n;
-  setStatus('#dlStatus', `다운로드 가능한 게시물 ${n}개` + (missing ? ` · 사진이 없는 ${missing}칸은 제외됩니다` : ''));
+  setStatus('#dlStatus', `저장 가능한 게시물 ${n}개` + (missing ? ` · 사진이 없는 ${missing}칸은 제외됩니다` : ''));
+  if (USE_SHARE) { updateShareBtn(); prepareAll(); }
 }
 $('#dlZip').onclick = async () => {
   const idx = readyIdx(); if (!idx.length) { toast('사진이 들어간 게시물이 없어요'); return; }
@@ -886,6 +950,7 @@ $('#dlAll').onclick = async () => {
   setStatus('#dlStatus', `✅ ${idx.length}개 파일을 저장했어요.`);
 };
 
+if (USE_SHARE) $('#edDownload').textContent = '📲 이 게시물 사진 앱에 저장';
 syncControls();
 drawPreview();
 </script>
