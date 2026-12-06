@@ -231,13 +231,14 @@ hr{border:0;border-top:1px solid var(--line);margin:16px 0}
 <!-- STEP 5 -->
 <section id="step5">
   <h2>완성된 게시물 다운로드</h2>
-  <p class="lead">하나씩 받거나 한 번에 받을 수 있어요. 파일은 1080 × 1350px로 저장됩니다.</p>
+  <p class="lead">하나씩 저장하거나 한 번에 저장할 수 있어요. 파일은 1080 × 1350px로 저장됩니다. PC에서는 바탕화면에, ‘전체 개별 파일로’는 바탕화면에 새 폴더를 만들어 그 안에 저장해요.</p>
   <div class="row" style="margin-bottom:16px">
     <label class="hint">파일 형식&nbsp;<select id="fmt" style="font:inherit;padding:6px;border-radius:8px;border:1px solid var(--line)"><option value="jpg">JPG (용량 작음)</option><option value="png">PNG (무손실)</option></select></label>
     <button class="btn primary mobile-only" id="dlShare">📲 사진 앱에 저장할 이미지 준비하기</button>
     <button class="btn primary pc-only" id="dlZip">⬇ 전체 한 번에 (ZIP)</button>
     <button class="btn pc-only" id="dlAll">⬇ 전체 개별 파일로</button>
   </div>
+  <div class="hint pc-only row" id="saveLoc" style="margin:-6px 0 14px"></div>
   <p class="hint mobile-only" style="margin:-6px 0 14px">버튼을 누르면 공유 창이 열려요. 공유 창에서 <b>‘이미지 N개 저장’</b>(안드로이드는 ‘갤러리/포토’)을 누르면 사진 앱에 바로 저장돼요.</p>
   <div class="status" id="dlStatus"></div>
   <div class="final" id="finalGrid"></div>
@@ -883,7 +884,14 @@ async function shareFiles(files) {
 }
 async function downloadOne(i) {
   if (!st.posts[i]?.img) { toast('사진이 없는 게시물이에요'); return; }
-  if (!USE_SHARE) { saveBlob(await exportBlob(i), fileName(i)); return; }
+  if (!USE_SHARE) {
+    const dir = await getSaveDir(); if (dir === 'cancel') return;
+    try {
+      const name = await saveOut(dir, await exportBlob(i), fileName(i));
+      if (dir) toast(`${placeName(dir)}에 ${name} 저장했어요`);
+    } catch (e) { console.error(e); toast('저장 중 오류가 났어요: ' + e.message); }
+    return;
+  }
   const ready = cachedBlob(i);
   if (ready) { if (await shareFiles([toFile(ready, i)]) === 'retry') saveBlob(ready, fileName(i)); return; }
   const blob = await exportBlob(i);
@@ -926,31 +934,95 @@ function renderFinal() {
   setStatus('#dlStatus', `저장 가능한 게시물 ${n}개` + (missing ? ` · 사진이 없는 ${missing}칸은 제외됩니다` : ''));
   if (USE_SHARE) { updateShareBtn(); prepareAll(); }
 }
+const stamp = () => { const d = new Date(), z = v => String(v).padStart(2, '0'); return `${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}_${z(d.getHours())}${z(d.getMinutes())}`; };
 $('#dlZip').onclick = async () => {
   const idx = readyIdx(); if (!idx.length) { toast('사진이 들어간 게시물이 없어요'); return; }
   if (!window.JSZip) { toast('ZIP 도구를 불러오지 못했어요. “전체 개별 파일로”를 사용해 주세요'); return; }
+  const dir = await getSaveDir(); if (dir === 'cancel') return; // 클릭 직후에 물어봐야 브라우저가 허용해요
   const btn = $('#dlZip'); btn.disabled = true;
   try {
     const zip = new JSZip();
     for (let k = 0; k < idx.length; k++) { setStatus('#dlStatus', `만드는 중… ${k + 1}/${idx.length}`); zip.file(fileName(idx[k]), await exportBlob(idx[k])); }
     setStatus('#dlStatus', 'ZIP 파일로 묶는 중…');
     const z = await zip.generateAsync({ type: 'blob' });
-    const dt = new Date(), stamp = `${dt.getFullYear()}${String(dt.getMonth() + 1).padStart(2, '0')}${String(dt.getDate()).padStart(2, '0')}_${String(dt.getHours()).padStart(2, '0')}${String(dt.getMinutes()).padStart(2, '0')}`;
-    saveBlob(z, `instagram_posts_${stamp}.zip`);
-    setStatus('#dlStatus', `✅ ${idx.length}개 게시물을 ZIP으로 저장했어요.`);
-  } finally { btn.disabled = false; }
+    const name = await saveOut(dir, z, `instagram_posts_${stamp()}.zip`);
+    setStatus('#dlStatus', `✅ ${idx.length}개 게시물을 ZIP으로 저장했어요` + (dir ? ` → ${placeName(dir)}\\${name}` : '.'));
+  } catch (e) { console.error(e); setStatus('#dlStatus', '저장 중 오류가 났어요: ' + e.message); }
+  finally { btn.disabled = false; }
 };
 $('#dlAll').onclick = async () => {
   const idx = readyIdx(); if (!idx.length) { toast('사진이 들어간 게시물이 없어요'); return; }
-  for (let k = 0; k < idx.length; k++) {
-    setStatus('#dlStatus', `저장 중… ${k + 1}/${idx.length} (브라우저가 ‘여러 파일 다운로드 허용’을 물으면 허용해 주세요)`);
-    saveBlob(await exportBlob(idx[k]), fileName(idx[k]));
-    await new Promise(r => setTimeout(r, 450));
-  }
-  setStatus('#dlStatus', `✅ ${idx.length}개 파일을 저장했어요.`);
+  let dir = await getSaveDir(); if (dir === 'cancel') return;
+  try {
+    let folder = '';
+    if (dir) { folder = `인스타게시물_${stamp()}`; dir = await dir.getDirectoryHandle(folder, { create: true }); }
+    for (let k = 0; k < idx.length; k++) {
+      setStatus('#dlStatus', `저장 중… ${k + 1}/${idx.length}` + (dir ? '' : ' (브라우저가 ‘여러 파일 다운로드 허용’을 물으면 허용해 주세요)'));
+      await saveOut(dir, await exportBlob(idx[k]), fileName(idx[k]));
+      if (!dir) await new Promise(r => setTimeout(r, 450));
+    }
+    setStatus('#dlStatus', `✅ ${idx.length}개 파일을 저장했어요` + (dir ? ` → ${placeName(saveDir)}\\${folder} 폴더` : '.'));
+  } catch (e) { console.error(e); setStatus('#dlStatus', '저장 중 오류가 났어요: ' + e.message); }
 };
 
+/* ---------- PC: 바탕화면(또는 고른 폴더)에 바로 저장 ---------- */
+// 크롬·엣지에서는 처음 한 번 바탕화면 폴더를 승인받고, 그 뒤로는 묻지 않고 바로 저장해요.
+// 그 외 브라우저는 평소처럼 ‘다운로드’ 폴더로 받아요.
+const CAN_PICK_DIR = !IS_MOBILE && 'showDirectoryPicker' in window;
+let saveDir = null;
+const placeName = d => (/^(desktop|바탕\s?화면)$/i.test(d.name) ? '바탕화면' : `‘${d.name}’ 폴더`);
+function idbOpen() { return new Promise((res, rej) => { const r = indexedDB.open('insta45', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); }
+async function kvGet(k) { try { const db = await idbOpen(); return await new Promise(r => { const q = db.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => r(q.result); q.onerror = () => r(null); }); } catch (e) { return null; } }
+async function kvSet(k, v) { try { const db = await idbOpen(); db.transaction('kv', 'readwrite').objectStore('kv').put(v, k); } catch (e) {} }
+async function pickSaveDir() {
+  try {
+    saveDir = await window.showDirectoryPicker({ id: 'insta45-save', startIn: 'desktop', mode: 'readwrite' });
+    kvSet('saveDir', saveDir); updateSaveLoc(); return saveDir;
+  } catch (e) {
+    if (e.name === 'AbortError') return 'cancel';
+    toast('그 폴더는 쓸 수 없어요. 다른 폴더를 골라 주세요'); return 'cancel';
+  }
+}
+// 반환: 폴더 핸들 / null(일반 다운로드) / 'cancel'(사용자가 취소)
+async function getSaveDir() {
+  if (!CAN_PICK_DIR) return null;
+  if (saveDir) {
+    try {
+      let p = await saveDir.queryPermission({ mode: 'readwrite' });
+      if (p !== 'granted') p = await saveDir.requestPermission({ mode: 'readwrite' });
+      if (p === 'granted') return saveDir;
+    } catch (e) {}
+  }
+  toast('저장할 폴더 창이 열려요. 바탕화면에서 ‘폴더 선택’을 누르세요');
+  return pickSaveDir();
+}
+async function uniqueName(dir, name) {
+  const dot = name.lastIndexOf('.'), base = name.slice(0, dot), ext = name.slice(dot);
+  let n = name, k = 1;
+  for (;;) { try { await dir.getFileHandle(n); n = `${base} (${++k})${ext}`; } catch (e) { return n; } }
+}
+async function saveOut(dir, blob, name) {
+  if (!dir) { saveBlob(blob, name); return name; }
+  const fh = await dir.getFileHandle(await uniqueName(dir, name), { create: true });
+  const w = await fh.createWritable(); await w.write(blob); await w.close();
+  return fh.name;
+}
+function updateSaveLoc() {
+  const el = $('#saveLoc'); if (!el) return;
+  if (!CAN_PICK_DIR) { el.innerHTML = '이 브라우저에서는 저장 위치를 고를 수 없어 <b>‘다운로드’ 폴더</b>에 저장돼요. 크롬이나 엣지로 열면 바탕화면에 바로 저장할 수 있어요.'; return; }
+  el.innerHTML = '';
+  const t = document.createElement('span');
+  t.innerHTML = saveDir ? `📁 저장 위치: <b></b>` : '📁 저장 위치: <b>바탕화면</b> (처음 저장할 때 폴더 창에서 ‘폴더 선택’을 한 번 눌러 주세요)';
+  if (saveDir) t.querySelector('b').textContent = placeName(saveDir);
+  const b = document.createElement('button'); b.className = 'btn'; b.style.marginLeft = '8px'; b.textContent = '위치 바꾸기';
+  b.onclick = () => pickSaveDir();
+  el.append(t, b);
+}
+kvGet('saveDir').then(h => { if (h && CAN_PICK_DIR) { saveDir = h; updateSaveLoc(); } });
+updateSaveLoc();
+
 if (USE_SHARE) $('#edDownload').textContent = '📲 이 게시물 사진 앱에 저장';
+else if (CAN_PICK_DIR) $('#edDownload').textContent = '⬇ 이 게시물 바탕화면에 저장';
 syncControls();
 drawPreview();
 </script>
